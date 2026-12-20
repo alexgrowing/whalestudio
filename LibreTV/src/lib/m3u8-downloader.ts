@@ -8,7 +8,7 @@ import { StreamingTransmuxer } from './mp4-transmuxer';
  *   （`libretv-dl-v1` 桶）实现网络层断点——中断后续传不再耗流量；
  * - AES-128 解密用 WebCrypto AES-CBC（HLS 标准），不引入 CryptoJS；
  * - 输出：TS 直接顺序拼接；MP4 经 mux.js 流式转封装（边下边写，不聚整集）；
- * - 保存目标（FS Access / 内存）由调用方在用户手势内选好传入，本模块只管写。
+ * - 保存目标由调用方选好传入，本模块只管写。
  *
  * 文件层断点的现实约束：FS Access 句柄与内存 Blob 都活不过页面刷新，
  * 因此「断点续传」指网络层——刷新后重试同一任务会跳过已下载的分片，

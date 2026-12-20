@@ -1,5 +1,5 @@
 /**
- * 下载文件的保存目标：
+ * 浏览器侧下载文件的保存目标（主下载管理器默认写入 NAS 服务端）：
  * - Chromium（Edge/Chrome）：showSaveFilePicker 边下边写盘（FS Access API），
  *   必须在**用户手势内**调用（点击处理器的同步栈中）；
  * - 其余环境：内存聚合为 Blob 后触发浏览器下载（>500MB 时让用户确认）。
@@ -15,8 +15,8 @@
  */
 
 export interface SaveTarget {
-  /** 'fs' = 磁盘直写；'memory' = 内存聚合 */
-  kind: 'fs' | 'memory';
+  /** 'fs' = 浏览器磁盘直写；'server' = 服务端磁盘直写；'memory' = 内存聚合 */
+  kind: 'fs' | 'server' | 'memory';
   /** 建议文件名：内存模式重复触发保存时沿用 */
   filename: string;
   write(data: Uint8Array): Promise<void>;
@@ -41,6 +41,63 @@ export class UserCancelledError extends Error {
   constructor() {
     super('用户取消了保存');
   }
+}
+
+async function assertSuccessfulResponse(response: Response): Promise<void> {
+  if (response.ok) return;
+  let message = `服务器保存失败（HTTP ${response.status}）`;
+  try {
+    const body = (await response.json()) as { error?: unknown };
+    if (typeof body.error === 'string') message = body.error;
+  } catch {
+    // 非 JSON 错误响应保留 HTTP 状态，避免伪装成保存成功
+  }
+  throw new Error(message);
+}
+
+/** 把下载内容逐块写入 LibreTV 服务端配置的 Downloads 目录。 */
+export async function createServerSaveTarget(filename: string): Promise<SaveTarget> {
+  const initResponse = await fetch('/api/downloads', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filename }),
+  });
+  await assertSuccessfulResponse(initResponse);
+  const { id } = (await initResponse.json()) as { id: string };
+  let closed = false;
+  let aborted = false;
+
+  return {
+    kind: 'server',
+    filename,
+    async write(data) {
+      if (closed || aborted) return;
+      const body = Uint8Array.from(data).buffer;
+      const response = await fetch(`/api/downloads/${encodeURIComponent(id)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body,
+      });
+      await assertSuccessfulResponse(response);
+    },
+    async close() {
+      if (closed || aborted) return;
+      const response = await fetch(`/api/downloads/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ filename }),
+      });
+      await assertSuccessfulResponse(response);
+      closed = true;
+    },
+    async abort() {
+      if (closed || aborted) return;
+      aborted = true;
+      const response = await fetch(`/api/downloads/${encodeURIComponent(id)}`, { method: 'DELETE' });
+      await assertSuccessfulResponse(response);
+    },
+    savedUrl: () => null,
+  };
 }
 
 /**

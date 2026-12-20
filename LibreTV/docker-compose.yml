@@ -27,10 +27,14 @@ services:
       - "8899:8080"
     environment:
       - PASSWORD=123456
+      - DOWNLOADS_DIR=/app/Downloads
       # 可选: 出网代理，填代理设备的局域网 IP 和端口（不要填 127.0.0.1）
       # - HTTPS_PROXY=http://192.168.1.10:7897
       # - HTTP_PROXY=http://192.168.1.10:7897
       # - NO_PROXY=localhost,127.0.0.1
+    volumes:
+      # Compose 文件放在 LibreTV/ 同级目录；下载目录也与 LibreTV/ 同级
+      - ./Downloads:/app/Downloads
 volumes:
   caddy_data:
   caddy_config:

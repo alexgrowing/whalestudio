@@ -13,6 +13,7 @@ import {
   createMemoryTarget,
   detectSavingCapability,
   pickSaveTarget,
+  createServerSaveTarget,
   releaseSavedBlob,
   triggerBrowserDownload,
 } from './download-saver';
@@ -172,6 +173,28 @@ describe('内存聚合：产物可重放', () => {
 });
 
 describe('磁盘直写：没有可重放的产物', () => {
+  it('服务端目标逐块上传并在 close 时提交文件', async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'a0b1c2d3-e4f5-4a6b-8c9d-0e1f2a3b4c5d' })))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ filename: 'a.mp4' })));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const target = await createServerSaveTarget('a.mp4');
+    await target.write(chunk(3));
+    await target.close();
+
+    expect(target.kind).toBe('server');
+    expect(target.savedUrl()).toBeNull();
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[1][0]).toBe('/api/downloads/a0b1c2d3-e4f5-4a6b-8c9d-0e1f2a3b4c5d');
+    expect(fetchMock.mock.calls[1][1]).toMatchObject({ method: 'POST' });
+    expect(fetchMock.mock.calls[2][1]).toMatchObject({
+      method: 'PUT',
+      body: JSON.stringify({ filename: 'a.mp4' }),
+    });
+  });
+
   it('fs 目标 savedUrl 恒为 null，写入与关闭都走文件句柄', async () => {
     const writes: Uint8Array[] = [];
     let closed = 0;

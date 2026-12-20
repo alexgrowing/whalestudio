@@ -58,9 +58,12 @@ services:
       # - DEFAULT_SUBSCRIPTIONS=["https://example.com/sources.json"]  # 预置订阅，自动导入点播源+直播源
       # - DEFAULT_RECOMMEND_SOURCE=douban  # 首页推荐数据源默认值（douban/bangumi/hot-list），仅对未主动选择过的用户生效
       # - LIVE_ALLOW_PRIVATE=1              # 自建内网 IPTV 源时开启
+    volumes:
+      - ./Downloads:/app/Downloads          # 视频下载保存目录（与 LibreTV 项目目录平级）
 ```
 
 > 其余可选变量见下方[环境变量](#环境变量)表；仓库内的 `docker-compose.yml` 含完整注释版本（含 `build: .` 源码构建分支）。
+> 若使用仓库中的源码 Compose 配置，请将它放在 `LibreTV/` 同级目录；NAS 上确保同级 `Downloads` 目录对容器运行用户可写，下载完成的视频会直接保存在这里。
 
 ```bash
 docker compose pull && docker compose up -d
@@ -106,6 +109,7 @@ PASSWORD=your-password npm start   # 监听 8080
 | 变量 | 必填 | 说明 |
 | --- | --- | --- |
 | `PASSWORD` | 是 | 访问密码；未设置时站点会提示管理员配置 |
+| `DOWNLOADS_DIR` | 否 | NAS 视频保存目录；Docker Compose 默认 `/app/Downloads`，请将宿主机 `Downloads` 目录挂载到此处 |
 | `PROXY_SECRET` | 否 | 会话/代理签名密钥；不设置时从 PASSWORD 派生（多实例部署建议显式设置） |
 | `DEFAULT_SOURCES` | 否 | 预置采集站（JSON 数组），用户端自动出现且默认勾选，详见[配置文档](https://libretv.is-an.org/wiki/Configuration.html) |
 | `REQUEST_TIMEOUT` | 否 | 代理上游请求超时（毫秒），默认 8000 |

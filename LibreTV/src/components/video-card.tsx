@@ -38,6 +38,29 @@ function buildGroup(name: string, year: string | undefined, items: SearchResultI
   };
 }
 
+function SourceNetworkSpeed({ sourceKey }: { sourceKey: string }) {
+  const health = useAppStore((s) => s.sourceHealth[sourceKey]);
+  let label = '未测速';
+  if (health?.ok) {
+    label = health.ms === undefined ? '已连接' : `${health.ms}ms`;
+  } else if (health) {
+    label = health.timedOut ? '超时' : '失败';
+  }
+
+  return (
+    <span
+      className={cn(
+        'shrink-0 text-[10px] tabular-nums',
+        !health ? 'text-faint' : health.ok ? 'text-success' : health.timedOut ? 'text-warning' : 'text-danger'
+      )}
+      title="该来源最近一次搜索接口的响应耗时；毫秒越低，响应越快"
+      aria-label={`来源网络响应速度：${label}`}
+    >
+      {label}
+    </span>
+  );
+}
+
 /**
  * 把扁平的跨源搜索结果按「同名影片」聚合：
  * - 以名称分桶；桶内年份不一致时（同名翻拍）按年份拆分，无年份的条目并入年份桶；
@@ -305,6 +328,7 @@ export function AggregatedCard({
                       onRetry={() => retry([item])}
                       className="min-w-[3.25rem] justify-center tabular-nums"
                     />
+                    <SourceNetworkSpeed sourceKey={item.sourceKey} />
                     {!sharedRemarks && label && (
                       <span className="text-faint shrink-0 tabular-nums">{label}</span>
                     )}

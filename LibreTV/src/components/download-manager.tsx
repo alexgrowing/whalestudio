@@ -15,9 +15,7 @@ import {
 import { loadDownloadSettings, saveDownloadSettings } from '@/lib/download-settings';
 import { createInvalidSaveTarget, DownloadTargetRegistry } from '@/lib/download-targets';
 import {
-  detectSavingCapability,
-  createMemoryTarget,
-  pickSaveTarget,
+  createServerSaveTarget,
   releaseSavedBlob,
   triggerBrowserDownload,
   type SaveTarget,
@@ -28,8 +26,8 @@ import { Switch } from './settings-shared';
  * 全局下载管理器（UI 采用本站 Drawer 模式）：
  * - 入口：header 下载图标、播放页单集下载及搜索结果批量选集下载（均派发 window 事件）；
  * - 并发：全局最多同时进行 3 个任务，其余排队（waiting）；
- * - 断点：已下载分片写入 Cache Storage（网络层断点）；
- *   保存目标（FS Access / 内存）活不过页面刷新，恢复时由用户点击「继续」重新选择。
+ * - 断点：已下载分片写入 Cache Storage（网络层断点）；保存目标活不过页面刷新，
+ *   恢复时由用户点击「继续」重新创建 NAS 临时文件。
  * - 「下载完成」不等于「已保存到设备」：内存聚合只能发起浏览器下载、拿不到回执，
  *   这类任务标成「已生成，待保存」并保留 Blob 到记录删除为止，面板给「保存到设备」
  *   重入口；页面刷新后 Blob 必然丢失，只能「重新下载」（issue #977）。
@@ -60,7 +58,6 @@ interface RunningHandle {
 export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) {
   const { toast } = useToast();
   const [tasks, setTasks] = useState<DownloadTaskEntry[]>([]);
-  const [capability, setCapability] = useState<'fs-access' | 'memory'>('memory');
   const [chunkCache, setChunkCache] = useState(true);
   const [proxy, setProxy] = useState(false);
   const running = useRef(new Map<string, RunningHandle>());
@@ -115,7 +112,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       }
 
       // 完成状态要按目标类型区分「已落盘」与「仅发起下载」（#977）。
-      const savedToDisk = target.kind === 'fs';
+      const savedToDisk = target.kind !== 'memory';
 
       // 进度：UI 走本地 state 实时刷新，落库按固定间隔节流。整集动辄上千分片，
       // 逐片 updateEntry（写库 + 全量查询 + setState）会让页面越下越卡，
@@ -160,15 +157,16 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
           await updateEntry(entry.id, { status: 'completed', savedToDisk });
           void clearDownloadChunks(entry.id);
           toast(
-            savedToDisk
-              ? `《${entry.title}》已保存到所选位置`
-              : `《${entry.title}》已生成，请在浏览器下载列表确认；没保存成功可点「保存到设备」`,
+            target.kind === 'server'
+              ? `《${entry.title}》已保存到 NAS 的 Downloads 文件夹`
+              : savedToDisk
+                ? `《${entry.title}》已保存到所选位置`
+                : `《${entry.title}》已生成，请在浏览器下载列表确认；没保存成功可点「保存到设备」`,
             'success'
           );
         })
         .catch(async (err: Error) => {
-          // 失败路径必须 abort：pickSaveTarget 已经 getWriter()，不释放会留下
-          // .crswap 临时文件与文件锁（内存模式则残留整集 chunks）。
+          // 失败路径必须 abort：释放文件句柄或清理服务端临时文件。
           await releaseTarget(entry.id, target);
           if (abort.signal.aborted) return; // 用户取消：状态已在取消处理里写好
           await updateEntry(entry.id, { status: 'error' });
@@ -198,7 +196,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     })();
   }, [startTask]);
 
-  // —— 事件：新增任务（用户手势内触发，可安全弹文件选择器） ——
+  // —— 事件：新增任务 ——
   // 监听器必须常驻：播放页「下载本集」在抽屉关闭时也会派发事件，
   // 若仅 isOpen 时注册，事件会凭空丢失——toast 提示了入队，实际什么都没发生
   useEffect(() => {
@@ -220,17 +218,20 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
           createdAt: Date.now(),
           updatedAt: Date.now(),
         };
-        // 用户手势内预选保存目标（FS Access 弹窗必须在手势内）
         try {
-          const target = await pickSaveTarget(`${detail.title}.${format.toLowerCase()}`);
+          const target = await createServerSaveTarget(`${detail.title}.${format.toLowerCase()}`);
           targets.current.setPending(id, target);
         } catch (err) {
-          if (err instanceof Error && err.message.includes('取消')) {
-            toast('已取消下载', 'info');
-            return;
-          }
+          toast(`无法创建 NAS 下载文件：${err instanceof Error ? err.message : '未知错误'}`, 'error');
+          return;
         }
-        await db.downloads.put(entry);
+        try {
+          await db.downloads.put(entry);
+        } catch (err) {
+          await releaseTarget(id);
+          toast(`下载任务入队失败：${err instanceof Error ? err.message : '写入下载队列失败'}`, 'error');
+          return;
+        }
         refresh();
         scheduleNext();
         toast(`《${detail.title}》已加入下载队列`, 'success');
@@ -262,14 +263,20 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         };
       });
 
-      // 批量下载不能连续打开多个文件选择器；使用浏览器默认下载位置保存各集。
-      for (const entry of entries) {
-        targets.current.setPending(
-          entry.id,
-          createMemoryTarget(`${entry.title}.${entry.format.toLowerCase()}`)
-        );
-      }
       void (async () => {
+        const createdTargets: Array<{ id: string; target: SaveTarget }> = [];
+        try {
+          for (const entry of entries) {
+            const target = await createServerSaveTarget(`${entry.title}.${entry.format.toLowerCase()}`);
+            createdTargets.push({ id: entry.id, target });
+            targets.current.setPending(entry.id, target);
+          }
+        } catch (err) {
+          await Promise.all(createdTargets.map(({ id, target }) => releaseTarget(id, target)));
+          toast(`无法创建 NAS 下载文件：${err instanceof Error ? err.message : '未知错误'}`, 'error');
+          return;
+        }
+
         try {
           await db.downloads.bulkPut(entries);
         } catch (err) {
@@ -292,12 +299,11 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       window.removeEventListener(ADD_TASK_EVENT, onAdd);
       window.removeEventListener(ADD_TASKS_EVENT, onAddMany);
     };
-  }, [refresh, scheduleNext, toast]);
+  }, [refresh, scheduleNext, toast, releaseTarget]);
 
-  // 抽屉打开时：刷新保存能力与任务列表，并启动排队中的任务
+  // 抽屉打开时：刷新任务列表，并启动排队中的任务
   useEffect(() => {
     if (!isOpen) return;
-    setCapability(detectSavingCapability());
     setChunkCache(supportsChunkCache());
     // 顺带重读下载设置：多标签页下另一处改了开关也能同步过来
     setProxy(loadDownloadSettings().proxy);
@@ -321,16 +327,20 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       await updateEntry(entry.id, { status: 'paused' });
       return;
     }
+    if (handle && entry.status === 'paused') {
+      handle.pause.resume();
+      await updateEntry(entry.id, { status: 'downloading' });
+      return;
+    }
     if (entry.status === 'paused' || entry.status === 'waiting' || entry.status === 'error') {
-      // 恢复：需要用户手势内重选保存目标（浏览器限制）
       try {
-        const target = await pickSaveTarget(`${entry.title}.${entry.format.toLowerCase()}`);
+        const target = await createServerSaveTarget(`${entry.title}.${entry.format.toLowerCase()}`);
         targets.current.setPending(entry.id, target);
         if (running.current.has(entry.id)) return;
         await updateEntry(entry.id, { status: 'waiting' });
         scheduleNext();
       } catch (err) {
-        if (err instanceof Error && err.message.includes('取消')) toast('已取消', 'info');
+        toast(`无法继续 NAS 下载：${err instanceof Error ? err.message : '未知错误'}`, 'error');
       }
       return;
     }
@@ -356,7 +366,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
   /** Blob 随页面刷新丢失（内存产物不入库）：在手势内重选保存位置后整集重下 */
   const onRedownload = async (entry: DownloadTaskEntry) => {
     try {
-      const target = await pickSaveTarget(`${entry.title}.${entry.format.toLowerCase()}`);
+      const target = await createServerSaveTarget(`${entry.title}.${entry.format.toLowerCase()}`);
       targets.current.setPending(entry.id, target);
       const previous = savedTargets.current.get(entry.id);
       if (previous) releaseSavedBlob(previous);
@@ -365,7 +375,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       scheduleNext();
       toast(`《${entry.title}》已重新加入下载队列`, 'success');
     } catch (err) {
-      if (err instanceof Error && err.message.includes('取消')) toast('已取消', 'info');
+      toast(`无法重新下载到 NAS：${err instanceof Error ? err.message : '未知错误'}`, 'error');
     }
   };
 
@@ -426,8 +436,7 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
           <Switch checked={proxy} onChange={onToggleProxy} label="经服务器中转下载" />
         </div>
         <p className="text-xs text-faint">
-          保存能力：{capability === 'fs-access' ? '磁盘直写（边下边存）' : '内存聚合（完成后浏览器下载）'}
-          {capability === 'memory' && '，浏览器不回报是否已保存'}
+          保存位置：NAS 服务端的 Downloads 文件夹（边下边存）
           {chunkCache ? ' · 支持断点续传' : ' · 当前环境无断点缓存（使用串行下载）'} ·
           同时进行 {Math.min(running.current.size, MAX_CONCURRENT_DOWNLOADS)}/{MAX_CONCURRENT_DOWNLOADS} 个任务
         </p>
@@ -520,7 +529,7 @@ export function enqueueDownload(payload: AddDownloadPayload): void {
   window.dispatchEvent(new CustomEvent(ADD_TASK_EVENT, { detail: payload }));
 }
 
-/** 搜索结果等处调用：把多集加入下载队列并保存到浏览器默认下载位置 */
+/** 搜索结果等处调用：把多集加入下载队列并保存到 NAS 服务端的 Downloads 文件夹 */
 export function enqueueDownloads(payloads: AddDownloadPayload[]): void {
   window.dispatchEvent(new CustomEvent(ADD_TASKS_EVENT, { detail: payloads }));
 }
