@@ -3,6 +3,7 @@ node_modules/
 out/
 .env
 .env*.local
+certificates/
 *.tsbuildinfo
 vitest-results.json
 *.log

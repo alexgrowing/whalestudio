@@ -310,7 +310,15 @@ export async function runDownloadJob(opts: DownloadJobOptions): Promise<void> {
   }
 
   // —— 并发下载分片（Cache Storage 断点） ——
-  const cache = await caches.open(DL_CACHE_NAME);
+  let cache: Cache;
+  try {
+    cache = await caches.open(DL_CACHE_NAME);
+  } catch {
+    // CacheStorage 属性存在但打开失败（如隐私模式或受限存储）时仍可串行下载。
+    await runStreamingJob({ parsed, format, aesKey, target, pause, signal: jobSignal, total, report });
+    if (!jobSignal.aborted) report(total, total, 'done');
+    return;
+  }
   const chunkKey = (index: number) => dlChunkKey(taskId, index);
   let cursor = 0;
   // 恢复：统计已有分片数作为起点

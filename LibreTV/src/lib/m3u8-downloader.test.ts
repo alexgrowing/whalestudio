@@ -235,6 +235,38 @@ describe('runDownloadJob · 源站缺片与存储错误', () => {
     expect(progress.at(-1)?.status).toBe('done');
   });
 
+  it('Cache Storage 打开失败时也退化为串行下载', async () => {
+    vi.stubGlobal('caches', {
+      open: async () => {
+        throw new DOMException('Storage is unavailable', 'SecurityError');
+      },
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.endsWith('index.m3u8')) return new Response(PLAYLIST, { status: 200 });
+        return new Response(new Uint8Array([0x47]), { status: 200 });
+      })
+    );
+    const written: number[] = [];
+
+    await runDownloadJob(
+      jobOptions({
+        target: {
+          kind: 'memory',
+          filename: 't.ts',
+          write: async (d) => void written.push(d.byteLength),
+          close: async () => {},
+          abort: async () => {},
+          savedUrl: () => null,
+        },
+      })
+    );
+
+    expect(written).toHaveLength(3);
+  });
+
   it('回归：分片数少于并发数时不越界取号（旧实现 8 个 worker 下必然 TypeError）', async () => {
     // 并发 worker 同时停在循环顶部时 cursor 还是同一个值，旧写法先 await 再 ++，
     // 于是 index 会越过 total 取到不存在的分片：parsed.segments[index - 1] undefined。

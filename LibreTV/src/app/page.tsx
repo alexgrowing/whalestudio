@@ -47,6 +47,7 @@ function HomeContent() {
   const subscriptions = useAppStore((s) => s.subscriptions);
   const [input, setInput] = useState(urlQuery);
   const [detailItem, setDetailItem] = useState<SearchResultItem | null>(null);
+  const [detailMode, setDetailMode] = useState<'play' | 'download'>('play');
   /** 流式搜索中已结算的源（data 就绪前用于增量渲染） */
   const [streamedOutcomes, setStreamedOutcomes] = useState<SourceSearchOutcome[]>([]);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -350,7 +351,14 @@ function HomeContent() {
                       key={group.key}
                       group={group}
                       sources={querySources}
-                      onOpen={(item) => setDetailItem(item)}
+                      onOpen={(item) => {
+                        setDetailMode('play');
+                        setDetailItem(item);
+                      }}
+                      onDownload={(item) => {
+                        setDetailMode('download');
+                        setDetailItem(item);
+                      }}
                     />
                   ))}
                 </div>
@@ -391,7 +399,7 @@ function HomeContent() {
 
       <SiteFooter />
 
-      <DetailModal item={detailItem} onClose={() => setDetailItem(null)} />
+      <DetailModal item={detailItem} mode={detailMode} onClose={() => setDetailItem(null)} />
     </div>
   );
 }

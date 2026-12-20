@@ -15,13 +15,22 @@ import { copyToClipboard } from '@/lib/clipboard';
 import { EmptyState, ErrorState, LoadingState } from './states';
 import { useFocusTrap } from './use-focus-trap';
 import { Icon } from './icon';
+import { enqueueDownloads } from './download-manager';
 
 /**
- * 详情弹窗：剧集列表 + 排序 + 复制链接。
- * 剧集点击 → /watch 路由（URL 携带定位参数，可分享、可后退）。
+ * 详情弹窗：剧集列表 + 排序 + 复制链接；也支持从搜索结果中选择剧集下载。
+ * 剧集播放 → /watch 路由（URL 携带定位参数，可分享、可后退）。
  */
 
-export function DetailModal({ item, onClose }: { item: SearchResultItem | null; onClose: () => void }) {
+export function DetailModal({
+  item,
+  mode = 'play',
+  onClose,
+}: {
+  item: SearchResultItem | null;
+  mode?: 'play' | 'download';
+  onClose: () => void;
+}) {
   const store = useAppStore();
   const router = useRouter();
   const { toast } = useToast();
@@ -29,6 +38,7 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [reversed, setReversed] = useState(false);
+  const [selectedEpisodes, setSelectedEpisodes] = useState<Set<number>>(new Set());
   const [posterFailed, setPosterFailed] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -49,11 +59,20 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
   }, [item]);
 
   useEffect(() => {
+    if (mode === 'download' && detail) {
+      setSelectedEpisodes(new Set(detail.episodes.map((_, index) => index)));
+    } else {
+      setSelectedEpisodes(new Set());
+    }
+  }, [detail, mode]);
+
+  useEffect(() => {
     if (!item) {
       setDetail(null);
       setError('');
       return;
     }
+    setDetail(null);
     const source = resolveSource(store, item.sourceKey, {
       url: item.sourceUrl,
       name: item.sourceName,
@@ -114,6 +133,19 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
     else toast('复制失败，请检查浏览器权限', 'error');
   };
 
+  const downloadSelected = () => {
+    if (!detail || selectedEpisodes.size === 0) return;
+    const selected = [...selectedEpisodes].sort((a, b) => a - b);
+    enqueueDownloads(
+      selected.map((index) => ({
+        url: detail.episodes[index],
+        title: `${item.name}${detail.episodes.length > 1 ? ` 第${index + 1}集` : ''}`,
+        format: 'MP4',
+      }))
+    );
+    onClose();
+  };
+
   // 备注与卡片同源，同样归一化，避免同一部剧在两处显示不同文案
   const remarks = formatRemarks(info?.remarks);
   const metaRows = [
@@ -139,7 +171,7 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
         className="bg-surface-raised rounded-t-2xl sm:rounded-xl w-full max-w-3xl shadow-2xl animate-slide-up outline-none max-h-[92dvh] sm:max-h-none flex flex-col"
         role="dialog"
         aria-modal="true"
-        aria-label={`${item.name} 详情`}
+        aria-label={`${item.name}${mode === 'download' ? '下载选集' : '详情'}`}
       >
         <div className="flex items-start justify-between gap-4 p-5 pb-3 border-b border-line shrink-0">
           <div className="min-w-0">
@@ -214,13 +246,65 @@ export function DetailModal({ item, onClose }: { item: SearchResultItem | null; 
                       </button>
                       <span className="text-sm text-faint">共 {episodes.length} 集</span>
                     </div>
-                    <button className="btn-primary btn-sm" onClick={copyLinks}>
-                      复制链接
-                    </button>
+                    {mode === 'download' ? (
+                      <div className="flex items-center gap-2">
+                        <button
+                          className="btn-ghost btn-sm"
+                          onClick={() =>
+                            setSelectedEpisodes(
+                              selectedEpisodes.size === detail.episodes.length
+                                ? new Set()
+                                : new Set(detail.episodes.map((_, index) => index))
+                            )
+                          }
+                        >
+                          {selectedEpisodes.size === detail.episodes.length ? '取消全选' : '全选'}
+                        </button>
+                        <button
+                          className="btn-primary btn-sm"
+                          onClick={downloadSelected}
+                          disabled={selectedEpisodes.size === 0}
+                        >
+                          <Icon name="download" className="w-4 h-4" />
+                          下载已选 {selectedEpisodes.size} 集
+                        </button>
+                      </div>
+                    ) : (
+                      <button className="btn-primary btn-sm" onClick={copyLinks}>
+                        复制链接
+                      </button>
+                    )}
                   </div>
                   <div className="grid grid-cols-4 sm:grid-cols-5 md:grid-cols-7 gap-2 max-h-[40vh] overflow-y-auto scrollbar-thin pr-1">
                     {episodes.map((_, i) => {
                       const realIndex = reversed ? detail.episodes.length - 1 - i : i;
+                      if (mode === 'download') {
+                        return (
+                          <label
+                            key={realIndex}
+                            className={cn(
+                              'btn-ghost btn-sm !px-1 text-center cursor-pointer',
+                              selectedEpisodes.has(realIndex) && 'border-accent bg-accent/10 text-accent'
+                            )}
+                          >
+                            <input
+                              type="checkbox"
+                              className="sr-only"
+                              checked={selectedEpisodes.has(realIndex)}
+                              onChange={() =>
+                                setSelectedEpisodes((current) => {
+                                  const next = new Set(current);
+                                  if (next.has(realIndex)) next.delete(realIndex);
+                                  else next.add(realIndex);
+                                  return next;
+                                })
+                              }
+                              aria-label={`选择第 ${realIndex + 1} 集`}
+                            />
+                            {realIndex + 1}
+                          </label>
+                        );
+                      }
                       return (
                         <button
                           key={realIndex}

@@ -10,6 +10,7 @@ import { SmartImage } from './smart-image';
 import { QualityBadge } from './quality-badge';
 import { useQualityProbe } from './use-quality-probe';
 import { useInView } from './use-in-view';
+import { Icon } from './icon';
 
 // —— 跨源同名聚合 ——
 
@@ -68,16 +69,18 @@ export function aggregateResults(list: SearchResultItem[]): AggregatedGroup[] {
 
 /**
  * 聚合影片卡片：
- * - 单源：点击直接打开该源详情（与旧体验一致）；
- * - 多源：显示「N 个来源」徽章，点击展开各源列表，选择具体源后打开详情。
+ * - 单源：点击打开该源详情，并提供下载选集入口；
+ * - 多源：展开各源列表，可分别播放或下载选集。
  */
 export function AggregatedCard({
   group,
   onOpen,
+  onDownload,
   sources,
 }: {
   group: AggregatedGroup;
   onOpen: (item: SearchResultItem) => void;
+  onDownload: (item: SearchResultItem) => void;
   /** 完整源配置：探测画质需要 source.url / source.detail，搜索结果里只带 sourceUrl */
   sources?: SourceConfig[];
 }) {
@@ -245,6 +248,20 @@ export function AggregatedCard({
         </div>
       </div>
 
+      {!multi && (
+        <div className="border-t border-line px-2.5 py-2 flex justify-end">
+          <button
+            type="button"
+            className="btn-ghost btn-sm"
+            onClick={() => onDownload(group.items[0])}
+            aria-label={`下载《${group.name}》选集，来源：${group.items[0].sourceName}`}
+          >
+            <Icon name="download" className="w-3.5 h-3.5" />
+            下载选集
+          </button>
+        </div>
+      )}
+
       {multi && expanded && (
         <div className="border-t border-line p-2.5 animate-fade-in">
           <div className="flex items-baseline justify-between gap-2 mb-1.5">
@@ -265,11 +282,7 @@ export function AggregatedCard({
                 </p>
               ))}
           </div>
-          {/*
-            单列全宽行：两列在卡片实际宽度（约 330px）下每列只剩 148px，
-            源名必截断，且源数为奇数时必然留半行空。一行内「源名 / 画质 / 集数 / 播放」
-            四段排开，信息密度更高也更容易纵向扫读。
-          */}
+          {/* 单列全宽行：源名、画质、集数与播放/下载操作在一行内显示。 */}
           <div className="flex flex-col gap-1.5">
             {sortedItems.map((item) => {
               const itemKey = qualityKey(item.sourceKey, item.vodId);
@@ -278,49 +291,49 @@ export function AggregatedCard({
               return (
                 <div
                   key={`${item.sourceKey}_${item.vodId}`}
-                  role="button"
-                  tabIndex={0}
                   className={cn(
-                    'group flex w-full min-w-0 items-center gap-2 rounded-lg border px-2.5 py-2',
-                    'text-xs transition-all cursor-pointer',
-                    'bg-chip hover:border-accent hover:bg-accent/10',
-                    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/50',
+                    'flex w-full min-w-0 items-center gap-1.5 rounded-lg border p-1.5 bg-chip text-xs',
                     isBest ? 'border-accent/50' : 'border-line',
                     item.isAdult && 'border-pink-500/30'
                   )}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onOpen(item);
-                  }}
-                  onKeyDown={(e) => {
-                    // 不拦冒泡会连带触发整卡的 activate（外层 div 也在监听 Enter/Space）
-                    if (e.key !== 'Enter' && e.key !== ' ') return;
-                    e.preventDefault();
-                    e.stopPropagation();
-                    onOpen(item);
-                  }}
-                  aria-label={`使用 ${item.sourceName} 播放${label && !sharedRemarks ? `，${label}` : ''}`}
                 >
-                  <span className="font-medium text-content truncate flex-1 min-w-0">{item.sourceName}</span>
-                  <QualityBadge
-                    entry={qualities[itemKey]}
-                    loading={probing[itemKey]}
-                    onRetry={() => retry([item])}
-                    // 定宽 + 等宽数字：三行的 360P / 540P / 1080P 左缘对齐，不随字符数抖动
-                    className="min-w-[3.25rem] justify-center tabular-nums"
-                  />
-                  {/* 集数一致时已提到表头，逐行不再重复 */}
-                  {!sharedRemarks && label && (
-                    <span className="text-faint shrink-0 tabular-nums">{label}</span>
-                  )}
-                  <svg
-                    className="w-3.5 h-3.5 text-accent shrink-0 transition-transform group-hover:translate-x-0.5"
-                    fill="currentColor"
-                    viewBox="0 0 24 24"
-                    aria-hidden
+                  <div className="flex flex-1 min-w-0 items-center gap-2 px-1">
+                    <span className="font-medium text-content truncate flex-1 min-w-0">{item.sourceName}</span>
+                    <QualityBadge
+                      entry={qualities[itemKey]}
+                      loading={probing[itemKey]}
+                      onRetry={() => retry([item])}
+                      className="min-w-[3.25rem] justify-center tabular-nums"
+                    />
+                    {!sharedRemarks && label && (
+                      <span className="text-faint shrink-0 tabular-nums">{label}</span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-sm shrink-0 !px-2"
+                    onClick={() => onOpen(item)}
+                    aria-label={`使用 ${item.sourceName} 播放${label && !sharedRemarks ? `，${label}` : ''}`}
+                    title="播放"
                   >
-                    <path d="M8 5v14l11-7z" />
-                  </svg>
+                    <svg
+                      className="w-4 h-4 text-accent"
+                      fill="currentColor"
+                      viewBox="0 0 24 24"
+                      aria-hidden
+                    >
+                      <path d="M8 5v14l11-7z" />
+                    </svg>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost btn-sm shrink-0 !px-2"
+                    onClick={() => onDownload(item)}
+                    aria-label={`下载《${group.name}》选集，来源：${item.sourceName}`}
+                    title="下载选集"
+                  >
+                    <Icon name="download" className="w-4 h-4" />
+                  </button>
                 </div>
               );
             })}

@@ -16,6 +16,7 @@ import { loadDownloadSettings, saveDownloadSettings } from '@/lib/download-setti
 import { createInvalidSaveTarget, DownloadTargetRegistry } from '@/lib/download-targets';
 import {
   detectSavingCapability,
+  createMemoryTarget,
   pickSaveTarget,
   releaseSavedBlob,
   triggerBrowserDownload,
@@ -25,7 +26,7 @@ import { Switch } from './settings-shared';
 
 /**
  * 全局下载管理器（UI 采用本站 Drawer 模式）：
- * - 入口：header 下载图标 + 播放页「下载本集」（均派发 window 事件）；
+ * - 入口：header 下载图标、播放页单集下载及搜索结果批量选集下载（均派发 window 事件）；
  * - 并发：全局最多同时进行 3 个任务，其余排队（waiting）；
  * - 断点：已下载分片写入 Cache Storage（网络层断点）；
  *   保存目标（FS Access / 内存）活不过页面刷新，恢复时由用户点击「继续」重新选择。
@@ -38,6 +39,7 @@ const MAX_CONCURRENT_DOWNLOADS = 3;
 /** 进度落库节流间隔：整集动辄上千分片，逐片「写库 + 全量查询 + setState」会把长任务页面拖垮 */
 const PROGRESS_PERSIST_INTERVAL_MS = 1000;
 const ADD_TASK_EVENT = 'libretv:add-download';
+const ADD_TASKS_EVENT = 'libretv:add-downloads';
 const SHOW_MANAGER_EVENT = 'libretv:show-download-manager';
 export const DOWNLOADS_UPDATED_EVENT = 'libretv:downloads-updated';
 
@@ -203,12 +205,6 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
     const onAdd = (e: Event) => {
       const detail = (e as CustomEvent<AddDownloadPayload>).detail;
       if (!detail?.url || !detail?.title) return;
-      // 无 Cache Storage（HTTP 访问 / 老浏览器）时下载必然失败——分片无处暂存。
-      // 在入队这一步就讲清楚，别让用户等到任务跑到一半才看到报错
-      if (!supportsChunkCache()) {
-        toast('当前环境不支持下载缓存（需通过 HTTPS 访问），无法下载', 'error');
-        return;
-      }
       void (async () => {
         const format = detail.format ?? 'MP4';
         const id = `dl_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -241,9 +237,60 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
       })();
     };
 
+    const onAddMany = (e: Event) => {
+      const payloads = (e as CustomEvent<AddDownloadPayload[]>).detail;
+      if (!Array.isArray(payloads) || payloads.length === 0) return;
+      if (payloads.some((payload) => !payload?.url || !payload?.title)) {
+        toast('批量下载任务信息无效，未能加入队列', 'error');
+        return;
+      }
+
+      const now = Date.now();
+      const entries: DownloadTaskEntry[] = payloads.map((payload) => {
+        const format = payload.format ?? 'MP4';
+        return {
+          id: `dl_${now}_${Math.random().toString(36).slice(2, 8)}`,
+          url: payload.url,
+          title: payload.title,
+          format,
+          status: 'waiting',
+          finished: 0,
+          total: 0,
+          errorNum: 0,
+          createdAt: now,
+          updatedAt: now,
+        };
+      });
+
+      // 批量下载不能连续打开多个文件选择器；使用浏览器默认下载位置保存各集。
+      for (const entry of entries) {
+        targets.current.setPending(
+          entry.id,
+          createMemoryTarget(`${entry.title}.${entry.format.toLowerCase()}`)
+        );
+      }
+      void (async () => {
+        try {
+          await db.downloads.bulkPut(entries);
+        } catch (err) {
+          await Promise.all(entries.map((entry) => releaseTarget(entry.id)));
+          toast(
+            `批量下载任务加入失败：${err instanceof Error ? err.message : '写入下载队列失败'}`,
+            'error'
+          );
+          return;
+        }
+        refresh();
+        scheduleNext();
+        toast(`已将 ${entries.length} 集加入下载队列`, 'success');
+      })();
+    };
+
     window.addEventListener(ADD_TASK_EVENT, onAdd);
+    window.addEventListener(ADD_TASKS_EVENT, onAddMany);
     return () => {
       window.removeEventListener(ADD_TASK_EVENT, onAdd);
+      window.removeEventListener(ADD_TASKS_EVENT, onAddMany);
     };
   }, [refresh, scheduleNext, toast]);
 
@@ -381,12 +428,12 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
         <p className="text-xs text-faint">
           保存能力：{capability === 'fs-access' ? '磁盘直写（边下边存）' : '内存聚合（完成后浏览器下载）'}
           {capability === 'memory' && '，浏览器不回报是否已保存'}
-          {chunkCache ? ' · 支持断点续传' : ' · 当前环境无断点缓存（需 HTTPS 访问）'} ·
+          {chunkCache ? ' · 支持断点续传' : ' · 当前环境无断点缓存（使用串行下载）'} ·
           同时进行 {Math.min(running.current.size, MAX_CONCURRENT_DOWNLOADS)}/{MAX_CONCURRENT_DOWNLOADS} 个任务
         </p>
         {tasks.length === 0 && (
           <div className="py-10 text-center text-sm text-faint">
-            暂无下载任务。在播放页点击「下载本集」开始。
+            暂无下载任务。在播放页点击「下载本集」，或在搜索结果中选择「下载选集」开始。
           </div>
         )}
         {tasks.map((t) => (
@@ -471,6 +518,11 @@ export function DownloadManager({ isOpen, onClose }: { isOpen: boolean; onClose:
 /** 播放页等处调用：把一集加入下载队列（必须在用户手势内调用） */
 export function enqueueDownload(payload: AddDownloadPayload): void {
   window.dispatchEvent(new CustomEvent(ADD_TASK_EVENT, { detail: payload }));
+}
+
+/** 搜索结果等处调用：把多集加入下载队列并保存到浏览器默认下载位置 */
+export function enqueueDownloads(payloads: AddDownloadPayload[]): void {
+  window.dispatchEvent(new CustomEvent(ADD_TASKS_EVENT, { detail: payloads }));
 }
 
 /** header 等处调用：打开下载管理器 */
